@@ -1,0 +1,195 @@
+# -*- mode: ruby -*-
+# vi: set ft=ruby :
+
+Vagrant.configure("2") do |config|
+
+  # -----------------------------------------------------------------
+  # Multi-VM setup (web01, web02, web03, db01)
+  # -----------------------------------------------------------------
+
+  config.vm.define "web01" do |web01|
+    web01.vm.box = "generic/ubuntu2004"
+    web01.vm.hostname = "web01"
+    web01.vm.network "private_network", ip: "192.168.56.41"
+
+    # Sync directories example (host -> guest), using rsync (libvirt has no shared folders by default)
+    web01.vm.synced_folder "./web01_data", "/var/www/html", type: "rsync", create: true
+
+    web01.vm.provider "libvirt" do |lv|
+      lv.memory = 1024
+      lv.cpus = 1
+    end
+
+    # Tooplate website automated setup
+    web01.vm.provision "shell", inline: <<-SHELL
+      yum install -y httpd wget unzip vim
+      systemctl start httpd
+      systemctl enable httpd
+      mkdir -p /tmp/finance
+      cd /tmp/finance
+      wget https://www.tooplate.com/zip-templates/2135_mini_finance.zip
+      unzip -o 2135_mini_finance.zip
+      cp -r 2135_mini_finance/* /var/www/html/
+      systemctl restart httpd
+      cd /tmp/
+      rm -rf /tmp/finance
+    SHELL
+  end
+
+  config.vm.define "web02" do |web02|
+    web02.vm.box = "generic/centos7"
+    web02.vm.hostname = "web02"
+    web02.vm.network "private_network", ip: "192.168.56.42"
+
+    web02.vm.provider "libvirt" do |lv|
+      lv.memory = 1024
+      lv.cpus = 1
+    end
+
+    # Tooplate gym/fitness website setup
+    web02.vm.provision "shell", inline: <<-SHELL
+      yum install -y httpd wget unzip
+      systemctl start httpd
+      systemctl enable httpd
+      cd /tmp/
+      wget https://www.tooplate.com/zip-templates/2119_gymso_fitness.zip
+      unzip -o 2119_gymso_fitness.zip
+      cp -r 2119_gymso_fitness/* /var/www/html/
+      systemctl restart httpd
+    SHELL
+  end
+
+  config.vm.define "web03" do |web03|
+    web03.vm.box = "generic/ubuntu2004"
+    web03.vm.hostname = "web03"
+    web03.vm.network "private_network", ip: "192.168.56.43"
+
+    web03.vm.provider "libvirt" do |lv|
+      lv.memory = 1600
+      lv.cpus = 1
+    end
+
+    # Devops toolplate provisioning
+    web03.vm.provision "shell", inline: <<-SHELL
+      yum install -y httpd wget unzip git
+      mkdir -p /opt/devopsdir
+      free -m
+      uptime
+    SHELL
+  end
+
+  config.vm.define "db01" do |db01|
+    db01.vm.box = "generic/centos9s"
+    db01.vm.hostname = "db01"
+    db01.vm.network "private_network", ip: "192.168.56.44"
+
+    db01.vm.provider "libvirt" do |lv|
+      lv.memory = 1024
+      lv.cpus = 1
+    end
+
+    db01.vm.provision "shell", inline: <<-SHELL
+      yum install -y wget unzip mariadb-server
+      systemctl start mariadb
+      systemctl enable mariadb
+      # Additional provisioning steps for db01
+    SHELL
+  end
+
+  # -----------------------------------------------------------------
+  # WordPress VM (manual setup adapted to Vagrant)
+  # -----------------------------------------------------------------
+
+  config.vm.define "wordpress" do |wp|
+    wp.vm.box = "generic/centos9s"
+    wp.vm.hostname = "wordpress"
+    wp.vm.network "private_network", ip: "192.168.56.45"
+    wp.vm.network "public_network"
+
+    wp.vm.provider "libvirt" do |lv|
+      lv.memory = 1024
+      lv.cpus = 1
+    end
+
+    # Example sync of host wordpress files into the VM
+    wp.vm.synced_folder "./wordpress_data", "/var/www/html", type: "rsync", create: true
+
+    wp.vm.provision "shell", inline: <<-SHELL
+      yum install -y httpd wget unzip mariadb-server php php-mysqlnd php-fpm php-json
+      systemctl start httpd
+      systemctl enable httpd
+      systemctl start mariadb
+      systemctl enable mariadb
+
+      cd /tmp
+      wget https://wordpress.org/latest.tar.gz
+      tar xzvf latest.tar.gz
+      cp -r wordpress/* /var/www/html/
+      chown -R apache:apache /var/www/html/
+      systemctl restart httpd
+    SHELL
+  end
+
+  # -----------------------------------------------------------------
+  # Tomcat VM (built from SystemctlForTomcat.txt + tomcat.service)
+  # -----------------------------------------------------------------
+
+  config.vm.define "tomcat" do |tomcat|
+    tomcat.vm.box = "generic/centos9s"
+    tomcat.vm.hostname = "tomcat"
+    tomcat.vm.network "private_network", ip: "192.168.56.46"
+    tomcat.vm.network "forwarded_port", guest: 8080, host: 8080
+
+    tomcat.vm.provider "libvirt" do |lv|
+      lv.memory = 1600
+      lv.cpus = 1
+    end
+
+    tomcat.vm.provision "shell", inline: <<-SHELL
+      yum install -y java-11-openjdk wget tar
+
+      # Download and extract Tomcat
+      cd /opt
+      wget https://archive.apache.org/dist/tomcat/tomcat-10/v10.1.28/bin/apache-tomcat-10.1.28.tar.gz
+      tar xzvf apache-tomcat-10.1.28.tar.gz
+
+      # Create tomcat user
+      useradd --home-dir /opt/tomcat --shell /sbin/nologin tomcat || true
+
+      # Copy files to tomcat home directory
+      cp -r apache-tomcat-10.1.28/* /opt/tomcat/
+      chown -R tomcat:tomcat /opt/tomcat/
+
+      # Create systemd service file
+      cat > /etc/systemd/system/tomcat.service <<'EOF'
+[Unit]
+Description=Tomcat
+After=network.target
+
+[Service]
+Type=forking
+
+User=tomcat
+Group=tomcat
+
+WorkingDirectory=/opt/tomcat
+
+Environment=JAVA_HOME=/usr/lib/jvm/jre
+Environment=CATALINA_HOME=/opt/tomcat
+Environment=CATALINA_BASE=/opt/tomcat
+
+ExecStart=/opt/tomcat/bin/startup.sh
+ExecStop=/opt/tomcat/bin/shutdown.sh
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+      systemctl daemon-reload
+      systemctl start tomcat
+      systemctl enable tomcat
+      systemctl status tomcat --no-pager
+    SHELL
+  end
+
+end
